@@ -10,4 +10,3 @@ server_script 'server/maps.lua'
 client_script 'client/maps.lua'
 server_script 'server/icon.lua'
 client_script 'client/icon.lua'
-files { 'tiles/tiles.txt', 'tiles/*.jpg' }

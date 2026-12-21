@@ -16,6 +16,7 @@ local icons = {}                 -- name -> { pixels, w, h } (Config.Icons, from
 local open, zoom, cx, cy = false, 1, nil, nil   -- the view: zoom (1 = the map fills the place), its centre in level 0 pixels
 local last = {}                  -- overlay ids shown, to remove the ones not used any more
 local missing = false
+local noMap = false   -- the server turned the engine's map off (engine_map = off): nothing is drawn, the game's own map is the server's choice (game_map)
 -- Tiles: levels { level, cols, rows, originX, originY, upp }; tiles received ('level_x_y' -> { data, used, made }).
 local levels
 local tiles, pending, tileCount = {}, {}, 0
@@ -53,21 +54,38 @@ local function trace(place, prefix, mark, scale, sw, sh, dot, gap, most, whole)
         if p.me then me = p break end
     end
     if not me then return end
-    local ax, ay = toPicture(me.x, me.y)
-    local bx, by = toPicture(destination.x, destination.y)
-    local long = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2) * scale
-    if long <= gap then return end
-    local step = gap / long
-    if whole then step = math.max(step, 1 / (most + 1)) end
-    for i = 1, most do
-        local t = i * step
-        if t >= 1 then break end
-        local fx, fy = place(me.x + (destination.x - me.x) * t, me.y + (destination.y - me.y) * t)
-        if fx then
-            SetOverlayRect(prefix .. i, fx - dot / sw / 2, fy - dot / sh / 2, dot / sw, dot / sh, { backgroundColor = TRACE,
-                background = 255, radius = dot / 2 * 1080 / sh, layer = prefix == 'trace' and LAYER + 3 or 6 })
-            mark(prefix .. i)
+    local path, total = {}, 0
+    for sx, sy in (GetMapGpsRoute and GetMapGpsRoute() or ''):gmatch('([%d%.%-]+),([%d%.%-]+)') do
+        local x, y = tonumber(sx), tonumber(sy)
+        if #path == 0 then
+            if math.abs(x-destination.x) > .1 or math.abs(y-destination.y) > .1 then return end
+            path[1] = me
+        else
+            local prev = path[#path]
+            local ax, ay = toPicture(prev.x, prev.y)
+            local bx, by = toPicture(x, y)
+            local len = math.sqrt((bx-ax)^2 + (by-ay)^2) * scale
+            if len > .01 then
+                total = total + len
+                path[#path+1] = {x=x, y=y, len=len}
+            end
         end
+    end
+    if whole then gap = math.max(gap, total / (most + 1)) end
+    local offset, n = gap, 0
+    for i = 2, #path do
+        local a, b = path[i-1], path[i]
+        while offset <= b.len and n < most do
+            local t = offset / b.len
+            local fx, fy = place(a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t)
+            n, offset = n+1, offset+gap
+            if fx then
+                SetOverlayRect(prefix .. n, fx - dot/sw/2, fy - dot/sh/2, dot/sw, dot/sh,
+                    {backgroundColor=TRACE, background=255, radius=dot/2*1080/sh, layer=whole and LAYER+3 or 6})
+                mark(prefix .. n)
+            end
+        end
+        offset = offset - b.len
     end
 end
 
@@ -109,8 +127,7 @@ local function fetchTile(level, x, y, now)
         tileCount = tileCount + 1
         return
     end
-    pending[key] = now
-    TriggerServerEvent('VIMPMaps:tile', level, x, y)
+    pending[key] = now   -- not on this PC: the map is the engine's own, nothing comes from the server
 end
 
 local function dropOldTiles()
@@ -432,6 +449,7 @@ setPoint = function(x, y)
     local ux, uy = toPicture(1, 1)
     destination = nil
     if not clear then destination = { x = (px-ox)/(ux-ox), y = (py-oy)/(uy-oy) } end
+    if SetMapGpsPin then SetMapGpsPin(destination) end
     miniPos = nil
     draw()
 end
@@ -696,12 +714,41 @@ local function drawMini(force)
     miniLast = used
 end
 
+-- The minimap is drawn by the engine (SetEngineMinimap), for every picture shown: from here it could only move at the
+-- scripts' rate, in jerks. It is told the place, the icons and the GPS point when they change. drawMini above stays
+-- for a server without the tiles in its files (the picture, or tiles asked for one by one).
+local engineKey, engineOn
+local function engineMini()
+    if not SetEngineMinimap or not miniView.x or not levels then return false end
+    local ids = {}
+    for id in pairs(hidden) do ids[#ids + 1] = id end
+    table.sort(ids)
+    local o = { x = miniView.x, y = miniView.y, w = miniView.w, h = miniView.h, zoom = Config.MinimapZoom or 1,
+        blips = Config.ShowBlips and blips or {}, destination = destination, players = Config.ShowPlayers ~= false, hidden = ids,
+        headingSign = Config.MinimapHeadingSign or -1, footOffset = Config.MinimapHeadingOffset or 0, carOffset = Config.MinimapCarHeadingOffset or 0 }
+    local key = { o.x, o.y, o.w, o.h, destination and destination.x or '', destination and destination.y or '', table.concat(ids, ' ') }
+    for _, b in ipairs(o.blips) do key[#key + 1] = tostring(b.x) .. ' ' .. tostring(b.y) end
+    key = table.concat(key, '|')
+    if key ~= engineKey then
+        engineKey = key
+        engineOn = SetEngineMinimap(o)
+        if engineOn then miniClear() end
+    end
+    return engineOn
+end
+-- server.cfg: vimp_minimap = off, no minimap here at all.
+local function miniAllowed()
+    if noMap then return false end
+    local ok, on = pcall(IsServerRuleEnabled, 'vimp_minimap')
+    return not ok or on
+end
+
 AddEventHandler('VIMP:minimapArea', function(x, y, w, h)
     if Config.Minimap == false or type(x) ~= 'number' then return end
     local changed = miniView.x ~= x or miniView.y ~= y or miniView.w ~= w or miniView.h ~= h
     if changed and miniView.x then miniClear() end
     miniView.x, miniView.y, miniView.w, miniView.h = x, y, w, h
-    if changed then drawMini(true) end
+    if changed and miniAllowed() and not engineMini() then drawMini(true) end
 end)
 
 CreateThread(function()
@@ -709,15 +756,26 @@ CreateThread(function()
     if Config.Minimap == false then return end
     TriggerEvent('VIMPBlips:request')   -- the server's icons, on the minimap too
     local said = 0
+    local shown = true
     while true do
-        Wait(0)   -- every frame: the minimap follows the player and turns with them in real time
+        local on = miniAllowed()
         local now = GetGameTimer()
-        if now - said > 4000 then
-            said = now
-            TriggerEvent('VIMPMaps:minimap', true)   -- VIMPHealth makes room in its card
-            if Config.HideGameRadar ~= false and DisplayRadar then DisplayRadar(false) end
+        if on ~= shown or said == 0 or now - said > 4000 then
+            if shown and not on then
+                if SetEngineMinimap then SetEngineMinimap(nil) end
+                engineKey = nil
+                miniClear()
+            end
+            said, shown = now, on
+            TriggerEvent('VIMPMaps:minimap', on)   -- VIMPHealth makes room in its card
+            if Config.HideGameRadar ~= false and DisplayRadar then DisplayRadar(not on) end
         end
-        if not IsPauseMenuOpen() then drawMini(false) end
+        if on and not engineMini() then
+            if not IsPauseMenuOpen() then drawMini(false) end
+            Wait(0)   -- drawn from here: every frame
+        else
+            Wait(100)
+        end
     end
 end)
 
@@ -726,6 +784,7 @@ end)
 local ours = OpenPauseMenu ~= nil
 AddEventHandler('VIMP:pauseEnabled', function(on) ours = OpenPauseMenu ~= nil and on ~= false end)
 local function show()
+    if noMap then return end
     if IsTextInputOpen and IsTextInputOpen() then return end
     if ours then return OpenPauseMenu('session') end
     if not open and SetKeyboardCapture(true) then
@@ -748,11 +807,7 @@ RegisterKeyMapping('map', 'Open the map', 'keyboard', Config.Key)
 
 CreateThread(function()
     while IsWorldReady and not IsWorldReady() do Wait(500) end
-    if Config.DisableGamePauseMenu and SetGamePauseMenu then
-        SetGamePauseMenu(false)
-        print('VIMPMaps: the game\'s pause menu and map are off, ' .. Config.Key .. ' opens the pause menu with the server\'s map')
-    end
-    -- The levels from this PC (tiles\tiles.txt, downloaded with the server's files), else from the server.
+    -- The engine's own map (tiles\tiles.txt, read from Content\App\maps\tiles); none when the server turned it off.
     local text = LoadResourceFile and LoadResourceFile(GetCurrentResourceName(), 'tiles/tiles.txt')
     if text then
         local list = {}
@@ -767,6 +822,17 @@ CreateThread(function()
             print(('VIMPMaps: map tiles on this PC, %d levels of detail'):format(#list))
             onTiles(list)
         end
+    end
+    if not levels then
+        -- engine_map = off (or the engine's map is not installed): nothing is drawn, the game's own pause menu and map
+        -- stay as the server's game_map rule says.
+        noMap = true
+        print('VIMPMaps: no engine map on this server: nothing is drawn, the game\'s own map is left alone')
+        return
+    end
+    if Config.DisableGamePauseMenu and SetGamePauseMenu then
+        SetGamePauseMenu(false)
+        print('VIMPMaps: the game\'s pause menu and map are off, ' .. Config.Key .. ' opens the pause menu with the server\'s map')
     end
     TriggerServerEvent('VIMPMaps:get')   -- the icons, and the levels (or the picture) if this PC has none
 end)

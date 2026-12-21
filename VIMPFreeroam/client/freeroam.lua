@@ -10,9 +10,28 @@ local LIST_ROWS = 10
 local vehicles, weapons, characters, spawns = {}, {}, {}, {}
 local choice = { character = 1, vehicle = 1, weapon = 1, spawn = 1 }   -- kept between respawns (vehicle 1: none)
 local spawnChosen = false
+local initial = false
 local dead, picked = false, false   -- this player died; they chose where to come back
 local openAgainAt = 0
 local function waiting() return dead and not picked end
+
+local function respawnHud(visible)
+    if SetMinimapVisible then SetMinimapVisible(visible) end
+    if SetHealthHudVisible then SetHealthHudVisible(visible) end
+end
+
+local function beginDeath()
+    dead, picked = true, not (Config.MenuOnDeath and HoldRespawn and HoldRespawn(true))
+    if waiting() then respawnHud(false) end
+end
+
+-- Native health can return while the engine still holds the player off the map.
+local function finishRespawn()
+    if not dead or not picked then return false end
+    dead, picked = false, false
+    respawnHud(true)
+    return true
+end
 local open = false
 local screen = 'main'          -- 'main', or 'vehicle' / 'weapon' / 'spawn' (a list)
 local row, listRow, listTop = 1, 1, 1
@@ -70,7 +89,7 @@ end
 
 local LABELS = { character = 'Player', spawn = 'Location', vehicle = 'Car', weapon = 'Weapons' }
 local ICON = { character = 'user', spawn = 'pin', vehicle = 'car', weapon = 'gun' }
-local TITLES = { vehicle = 'CAR', weapon = 'WEAPONS', spawn = 'LOCATION' }
+local TITLES = { character = 'PLAYER', vehicle = 'CAR', weapon = 'WEAPONS', spawn = 'LOCATION' }
 local W, PAD = 313, 17          -- the card's width and its margin, in units (client/ui.lua)
 
 local function listOf(key)
@@ -96,6 +115,7 @@ local function drawRow(i, key, y, focus)
     UI.picture(id .. 'i', ICONS[ICON[key]], PAD, y + 10, 18)
     UI.text(id .. 'l', LABELS[key], PAD + 26, y + 1, 110, 35, { size = 14, click = id })
     local value = item and item.label or '-'
+    if #value > 18 then value = '...' .. value:sub(-15) end
     local w = math.min(170, UI.width(value, 13.5) + 34)
     local x = W - PAD - w
     UI.rect(id .. 'b', x, y + 6, w, 25, { c = { 46, 46, 78 }, c2 = { 38, 38, 66 }, down = true, a = 240, r = 5, layer = 2, click = id })
@@ -142,7 +162,7 @@ local function renderList()
     if listRow >= listTop + LIST_ROWS then listTop = listRow - LIST_ROWS + 1 end
     local shown = math.min(LIST_ROWS, #list)
     local H = listHeight()
-    header(TITLES[screen], H)
+    header(list[listRow].group or TITLES[screen], H)
     for n = 0, shown - 1 do
         local i = listTop + n
         local y, id = 53 + n * LIST_H, 'list' .. i
@@ -172,7 +192,7 @@ local function render()
         UI.ox = Config.X and Config.X * UI.wide() or (UI.wide() - W) / 2
         UI.oy = Config.Y and Config.Y * UI.T or (UI.T - H) / 2
         -- The world is not shown to a player who has not come back.
-        if waiting() then UI.rect('night', -UI.ox, -UI.oy, UI.wide(), UI.T, { c = { 8, 8, 20 }, a = 235, layer = -5 }) end
+        if waiting() then UI.rect('night', -UI.ox, -UI.oy, UI.wide(), UI.T, { c = { 8, 8, 20 }, a = 255, layer = -5 }) end
         if screen == 'main' then renderMain() else renderList() end
     end
     UI.flush()
@@ -188,12 +208,12 @@ local selectedModel
 local playedAt = 0
 -- How long the car and the weapon wait for a character change (PLAY) before they come anyway: they waited
 -- up to 10 s, 13 s in all while the game refused the character (user test 2026-12-18 16:16).
-local CHARACTER_WAIT_TRIES = 6   -- x 500 ms   -- when PLAY was pressed: the character change that follows is no death
+local CHARACTER_WAIT_TRIES = 30   -- x 100 ms   -- when PLAY was pressed: the character change that follows is no death
 
 -- Escape in the menu of a death: the pause menu (to leave the server), then this menu again.
 local function leaveMenu()
     close()
-    if waiting() then
+    if initial or waiting() then
         openAgainAt = GetGameTimer() + 1500
         if OpenPauseMenu then OpenPauseMenu('session') end
     end
@@ -230,18 +250,21 @@ local function equip(s)
     if w and w.spec then
         -- after the character change and the spawn move: a new character model starts with empty hands, so a
         -- weapon given before it was lost (the weapon did not show)
-        local tries = 0
+        local tries, waitingForBody = 0, 0
         local function give()
+            if waitingForBody < CHARACTER_WAIT_TRIES and IsChangingCharacter and IsChangingCharacter() then
+                waitingForBody = waitingForBody + 1
+                SetTimeout(100, give) return
+            end
             tries = tries + 1
-            if tries < CHARACTER_WAIT_TRIES and IsChangingCharacter and IsChangingCharacter() then SetTimeout(500, give) return end
             local ok, why = GiveWeapon(w.spec, true)
             if ok then rememberWeapon(w.spec) end
             -- the new character may not be there yet: tried again for a few seconds
-            if not ok and tries < 20 then SetTimeout(500, give) return end
+            if not ok and tries < 20 then SetTimeout(100, give) return end
             print(('free roam: weapon %s given=%s'):format(w.spec, tostring(ok)))
             if not ok then say('Weapon: ' .. (why or 'refused')) end
         end
-        SetTimeout(s and #spawns > 1 and 1800 or 1200, give)
+        SetTimeout(switching and 100 or 0, give)
     end
     if v and v.spec then   -- choice 1 is "None": nothing made
         local wait = Config.VehicleCooldown * 1000 - (GetGameTimer() - lastVehicle)
@@ -251,25 +274,39 @@ local function equip(s)
             -- after the spawn point's move, so the vehicle is made where the player is
             -- and after the character change: while the character is being made the game has no place for
             -- the player, and the vehicle was not made (one PLAY out of two, user test 2026-12-18)
-            local tries = 0
+            local tries, waitingForBody = 0, 0
             local function make()
+                if waitingForBody < CHARACTER_WAIT_TRIES and IsChangingCharacter and IsChangingCharacter() then
+                    waitingForBody = waitingForBody + 1
+                    SetTimeout(100, make) return
+                end
                 tries = tries + 1
-                if tries < CHARACTER_WAIT_TRIES and IsChangingCharacter and IsChangingCharacter() then SetTimeout(500, make) return end
                 local accepted
                 if RequestVehicleSpawn then accepted = RequestVehicleSpawn(v.spec) else accepted = SpawnVehicle(v.spec) end
                 if accepted then
                     lastVehicle = GetGameTimer()
                     print('free roam: vehicle ' .. v.spec .. ' asked for')
                 elseif tries < 20 then
-                    SetTimeout(500, make)
+                    SetTimeout(125, make)
                 else
                     print('free roam: vehicle ' .. v.spec .. ' could not be made')
                     say('The vehicle could not be made.')
                 end
             end
-            if s and #spawns > 1 then SetTimeout(1500, make)
-            elseif switching then SetTimeout(500, make)
-            else make() end
+            local started = GetGameTimer()
+            local function ready()
+                if dead then return end
+                if s and s.x then
+                    local p = GetEntityCoords(PlayerPedId())
+                    if not p or (p.x-s.x)^2 + (p.y-s.y)^2 > 36 or math.abs(p.z-s.z) > 6 then
+                        if GetGameTimer() - started < 8000 then SetTimeout(100, ready)
+                        else say('Vehicle delayed. Select it again after spawning.') end
+                        return
+                    end
+                end
+                make()
+            end
+            SetTimeout((switching or s) and 100 or 0, ready)
         end
     end
 end
@@ -277,19 +314,45 @@ end
 local function play()
     local back = waiting()
     local s = (back or not spawnChosen) and spawns[choice.spawn] or nil
-    if back then picked = true end
+    if back then
+        if s and not SetRespawnPoint(s.x, s.y, s.z, s.heading) then
+            say('Spawn point unavailable. Please try again.')
+            return
+        end
+        if not HoldRespawn(false) then return end
+        picked = true
+    end
     close()
     spawnChosen = true
+    if initial then
+        initial = false
+        CreateThread(function()
+            local start = GetGameTimer()
+            repeat
+                Wait(50)
+                local p = GetEntityCoords(PlayerPedId())
+                local here = not s or (p and (p.x-s.x)^2 + (p.y-s.y)^2 < 36 and math.abs(p.z-s.z) < 6)
+                if here and not (IsChangingCharacter and IsChangingCharacter()) and
+                    (not HasCollisionLoadedAroundEntity or HasCollisionLoadedAroundEntity(PlayerPedId())) then
+                    if SetSpawnVisible then SetSpawnVisible(true) end
+                    respawnHud(true)
+                    return
+                end
+            until GetGameTimer() - start > 15000
+            TriggerEvent('VIMPSpawn:retry')
+            initial, spawnChosen = true, false
+            say('Spawn not ready. Choose a location again.')
+        end)
+    end
     if not back then
-        if s and #spawns > 1 then TriggerEvent('VIMPSpawn:go', s.index) end
+        if s then TriggerEvent('VIMPSpawn:go', s.index) end
         return equip(s)
     end
     if s then TriggerEvent('VIMPSpawn:respawn', s.index) end
-    HoldRespawn(false)
     print('free roam: respawn at ' .. (s and s.label or 'the server\'s point'))
     -- The rest once the player is back.
     CreateThread(function()
-        while dead do Wait(250) end
+        while dead do Wait(50) end
         equip(s)
     end)
 end
@@ -332,8 +395,7 @@ AddEventHandler('onKeyDown', function(key)
         elseif (key == 'LEFT' or key == 'RIGHT' or key == 'X') and r ~= 'play' then step(r, key == 'LEFT' and -1 or 1)
         elseif key == 'RETURN' then
             if r == 'play' then return play() end
-            if r == 'character' then step('character', 1)
-            else screen, listRow, listTop = r, choice[r], 1 end
+            screen, listRow, listTop = r, choice[r], 1
         elseif key == 'LOST' then openAgainAt = GetGameTimer() + 1000 return close()
         elseif key == 'ESCAPE' then return leaveMenu()
         elseif key == Config.MenuKey and not waiting() then return close()
@@ -342,6 +404,12 @@ AddEventHandler('onKeyDown', function(key)
         local list = listOf(screen)
         if key == 'UP' then listRow = listRow > 1 and listRow - 1 or #list
         elseif key == 'DOWN' then listRow = listRow < #list and listRow + 1 or 1
+        elseif screen == 'character' and (key == 'LEFT' or key == 'RIGHT') then
+            local group, dir = list[listRow].group, key == 'LEFT' and -1 or 1
+            for i = 1, #list do
+                listRow = (listRow - 1 + dir) % #list + 1
+                if list[listRow].group ~= group then break end
+            end
         elseif key == 'PAGEUP' then listRow = math.max(1, listRow - LIST_ROWS)
         elseif key == 'PAGEDOWN' then listRow = math.min(#list, listRow + LIST_ROWS)
         elseif key == 'HOME' then listRow = 1
@@ -366,11 +434,10 @@ AddEventHandler('onOverlayClick', function(id)
             if rows[row] ~= 'play' then step(rows[row], 1) end
         elseif id == 'ok' then
             if rows[row] == 'play' then return play() end
-            if rows[row] == 'character' then step('character', 1) else screen, listRow, listTop = rows[row], choice[rows[row]], 1 end
+            screen, listRow, listTop = rows[row], choice[rows[row]], 1
         elseif n and rows[n] then
             row = n
-            if rows[n] ~= 'character' then screen, listRow, listTop = rows[n], choice[rows[n]], 1
-            else step('character', 1) end
+            screen, listRow, listTop = rows[n], choice[rows[n]], 1
         end
     else
         local i = tonumber(id:match('^list(%d+)$') or '')
@@ -408,12 +475,20 @@ RegisterKeyMapping('freeroam', 'Free roam menu', 'keyboard', Config.MenuKey)
 -- VIMPSpawn's points (when that resource runs): { { index, label }, ... }.
 AddEventHandler('VIMPSpawn:list', function(list)
     spawns = {}
-    for _, s in ipairs(list or {}) do spawns[#spawns + 1] = { index = s.index, label = s.label } end
+    for _, s in ipairs(list or {}) do spawns[#spawns + 1] = s end
     if choice.spawn > #spawns then choice.spawn = 1 end
 end)
 
 -- The server's loading screen stays until the menu shows, not over the world before it (user, 2026-12-18).
-local holding = Config.ShowOnSpawn and SetLoadingScreenHeld and SetLoadingScreenHeld(true) or false
+-- In the world already when this starts: the connection was lost and came back, or the resource was restarted. The
+-- menu does not open by itself then (it did while driving, user test 2026-12-19 02:56); its key still opens it.
+local already = IsWorldReady and IsWorldReady() or false
+initial = Config.ShowOnSpawn and not already
+if initial then
+    if SetSpawnVisible then SetSpawnVisible(false) end
+    respawnHud(false)
+end
+local holding = Config.ShowOnSpawn and not already and SetLoadingScreenHeld and SetLoadingScreenHeld(true) or false
 local function letGo()
     if holding then holding = false ShutdownLoadingScreen() end
 end
@@ -423,7 +498,7 @@ end
 CreateThread(function()
     if GetVehicleList and SpawnVehicle then vehicles = fromConfig(GetVehicleList(), Config.Vehicles, 'None') end
     if GetWeaponList and GiveWeapon then weapons = fromConfig(GetWeaponList(), Config.Weapons, 'None') end
-    if SetPlayerCharacter then characters = Config.Characters end
+    if SetPlayerCharacter and type(Config.Characters) == 'table' then characters = Config.Characters end
     while IsWorldReady and not IsWorldReady() do Wait(500) end
     TriggerEvent('VIMPSpawn:request')
     -- The game shows the player and the world around a moment after the loading screen: the menu waits
@@ -436,35 +511,45 @@ CreateThread(function()
             Wait(500)
         end
     end
-    Wait(1000)
     letGo()
-    if Config.ShowOnSpawn then openMenu() end
+    if Config.ShowOnSpawn and not already then openMenu() end
     if not GetEntityHealth and not GetOwnHealth then return end
     local zeroSince
+    local deaths = GetOwnDeaths and GetOwnDeaths()
     while true do
-        Wait(250)
+        Wait(75)
+        -- A death the engine counted is one, even when the game brought the player back before this look.
+        local count = GetOwnDeaths and GetOwnDeaths()
         local hp
         if GetOwnHealth then hp = GetOwnHealth() else hp = GetEntityHealth(PlayerPedId()) end
         local now = GetGameTimer()
         local changing = IsChangingCharacter and IsChangingCharacter()
         if changing then playedAt = now end
-        if not hp then   -- no answer: not a death
+        -- Not a death while a character is being put on or just was (a new one reads 0 health for a moment, user test
+        -- 2026-12-19: the death menu came up after choosing the spawn).
+        local died = count and deaths and count ~= deaths and not changing and now - playedAt >= 3000
+        if not (count and deaths and count ~= deaths) or died or now - playedAt >= 3000 then deaths = count or deaths end
+        if initial or (IsSpawnVisible and not IsSpawnVisible()) then
+            zeroSince, deaths = nil, count or deaths
+        elseif died and not dead then
+            zeroSince = nil
+            beginDeath()
+            if open then close() end
+            openAgainAt = now
+        elseif not hp then   -- no answer: not a death
         elseif hp > 0 then
             zeroSince = nil
-            if dead then   -- back (or revived by the staff)
-                if open then close() end
-                dead, picked = false, false
-            end
+            if finishRespawn() and open then close() end
         elseif not dead and not changing then
             zeroSince = zeroSince or now
             -- A new character's health reads 0 for a moment: no death.
-            if now - playedAt >= 8000 or now - zeroSince >= 3000 then
-                dead, picked = true, not (Config.MenuOnDeath and HoldRespawn and HoldRespawn(true))
+            if (now - playedAt >= 8000 and now - zeroSince >= 500) or now - zeroSince >= 3000 then
+                beginDeath()
                 if open then close() end
-                openAgainAt = now + 2000   -- the fall is seen first
+                openAgainAt = now
             end
         end
-        if waiting() and not open and now >= openAgainAt and not IsTextInputOpen() and not (IsPauseMenuOpen and IsPauseMenuOpen()) then
+        if (initial or waiting()) and not open and now >= openAgainAt and not IsTextInputOpen() and not (IsPauseMenuOpen and IsPauseMenuOpen()) then
             openAgainAt = now + 1000
             openMenu()
         end
@@ -516,7 +601,45 @@ end)
 AddEventHandler('onClientResourceStop', function(res)
     if res ~= GetCurrentResourceName() then return end
     letGo()
+    if SetSpawnVisible then SetSpawnVisible(true) end
     if HoldRespawn and waiting() then HoldRespawn(false) end
     if open then SetKeyboardCapture(false) end
     for _, b in pairs(blips) do RemoveBlip(b.handle) end
 end)
+local drops=Config.WeaponDrops
+if drops and drops.Enabled and SetSceneProp then
+    -- Drop slots are outside the editor's range. Visual props have no inventory prompts.
+    local slots={}
+    local models={pistol='EAF18FAF9BCC5A1A',revolver='1EDB6B237344F4B2',autorifle='F7115110228BF2E5',
+        tacrifle='F7115110228BF2E5',sniper='CF9B2463BA37A1A6',shotgun='91C7CD3336E1E855',
+        smg='D347A00A3F13AC71',thrown='126DED406FCE2C6B'}
+    RegisterNetEvent('fr:ground',function(add,remove)
+        for _,id in ipairs(remove) do
+            if slots[id] then SetSceneProp(slots[id]) slots[id]=nil end
+        end
+        for _,d in ipairs(add) do
+            local id,spec,x,y,z=table.unpack(d)
+            local slot=3000000000+id
+            local hash=models[spec:match('^weaponspec_([^_]+)')] or '9BFE39F3264596B1'
+            if spec:match('^weaponspec_melee_knife') then hash='160E0CCF6557CB87' end
+            SetSceneProp(slot,hash,x,y,z-0.8,0,90,0)
+            slots[id]=slot
+        end
+    end)
+    RegisterCommand('frpickup',function()
+        if not open and not waiting() and not IsTextInputOpen() and not IsPauseMenuOpen() then
+            TriggerServerEvent('fr:takeGround')
+        end
+    end,false)
+    RegisterKeyMapping('frpickup','Pick up dropped weapon','keyboard',drops.Key)
+    RegisterNetEvent('fr:takeWeapon',function(spec)
+        CreateThread(function()
+            for attempt=1,3 do
+                if GiveWeapon(spec,true) then rememberWeapon(spec) return end
+                Wait(250)
+            end
+            say('Could not equip the dropped weapon.')
+        end)
+    end)
+end
+if WatchScreenSize then WatchScreenSize(function() if open then render() end end) end

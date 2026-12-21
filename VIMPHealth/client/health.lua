@@ -33,13 +33,16 @@ local function draw(force)
     local function fy(v) return v / T end
     local left, top = Config.X, Config.Bottom - fy(MAP + 42)
     local used = {}
+    local bars = not IsHealthHudVisible or IsHealthHudVisible()
     local function rect(id, x, y, w, h, o)
+        if not bars and id ~= 'mapedge' and id ~= 'mapshade' then return end
         used[id] = true
         SetOverlayRect(id, left + fx(x), top + fy(y), fx(w), fy(h), { backgroundColor = o.c, backgroundColor2 = o.c2, background = o.a or 255,
             background2 = o.a or 255, radius = fy(o.r or 0), line = o.line and fy(o.line), soft = o.soft and fy(o.soft), shape = o.shape, layer = o.layer })
     end
-    if mapOn then
-        rect('mapshade', -6, -4, W + 12, MAP + 12, { c = { 0, 0, 8 }, a = 120, r = 13, soft = 10, layer = 1 })
+    if mapOn and (not IsMinimapVisible or IsMinimapVisible()) then
+        -- (The engine's minimap is under the pages and has its own shade: this one would darken it.)
+        if not SetEngineMinimap then rect('mapshade', -6, -4, W + 12, MAP + 12, { c = { 0, 0, 8 }, a = 120, r = 13, soft = 10, layer = 1 }) end
         rect('mapedge', -1, -1, W + 2, MAP + 2, { c = { 214, 220, 240 }, c2 = { 170, 176, 206 }, a = 170, r = 9, line = 2, layer = 9 })
         TriggerEvent('VIMP:minimapArea', left, top, fx(W), fy(MAP))
     end
@@ -78,6 +81,7 @@ local function draw(force)
 end
 
 -- VIMPMaps draws its minimap in this card while it runs (it says so every few seconds).
+AddEventHandler('VIMP:hudVisibilityChanged', function() draw(true) end)
 AddEventHandler('VIMPMaps:minimap', function(on)
     on = on and Config.Minimap ~= false
     mapSeen = GetGameTimer()
@@ -236,3 +240,4 @@ CreateThread(function()
         ::again::
     end
 end)
+if WatchScreenSize then WatchScreenSize(function() draw(true) end) end

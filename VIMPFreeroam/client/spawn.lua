@@ -27,7 +27,7 @@ local function go(index, move)
         while GetGameTimer() - t < 8000 and steady < 4 do
             Wait(300)
             local p = GetEntityCoords(PlayerPedId())
-            if p and p.z < z - 1.5 then
+            if p and (p.z < z - 1.5 or (steady == 0 and (p.x-x)^2 + (p.y-y)^2 > 36)) then
                 steady = 0
                 put()   -- under the point: fell through, or the ground was not there yet
             else
@@ -39,7 +39,7 @@ end
 
 local function list()
     local out = {}
-    for i, s in ipairs(Config.Spawns) do out[#out + 1] = { index = i, label = s.name or ('Spawn ' .. i) } end
+    for i, s in ipairs(Config.Spawns) do out[#out + 1] = { index = i, x = s.x, y = s.y, z = s.z, heading = s.heading or 0, label = s.name or ('Spawn ' .. i) } end
     return out
 end
 
@@ -57,10 +57,13 @@ AddEventHandler('VIMPSpawn:points', function()
 end)
 
 local chosen = false
+AddEventHandler('VIMPSpawn:retry', function()
+    if IsSpawnVisible and not IsSpawnVisible() then chosen = false end
+end)
 AddEventHandler('VIMPSpawn:go', function(index)
     if chosen or not Config.Spawns[index] then return end
     chosen = true
-    go(index, index ~= current)
+    go(index, true)
 end)
 
 -- After a death: where the engine brings the player back (the menu holds the respawn until this choice).
@@ -79,6 +82,7 @@ CreateThread(function()
     if chosen then return end
     -- One point, or no menu to choose in: the player goes there (a random one of several).
     if #Config.Spawns == 1 or not menu then
+        chosen = true
         go(#Config.Spawns == 1 and 1 or math.random(1, #Config.Spawns), true)
     else
         go(1, false)   -- until the player picks one, deaths bring them to the first

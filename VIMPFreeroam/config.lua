@@ -36,6 +36,8 @@ Config.MenuOnDeath = true
 
 -- Seconds between two vehicles from the menu (0: no limit).
 Config.VehicleCooldown = 10
+-- Server-owned drops use inert display props, never native inventory pickups.
+Config.WeaponDrops = { Enabled=true, Key='G', Radius=2.0, Lifetime=120, MaxDrops=32 }
 
 -- What the menu offers. Empty: every vehicle / weapon the game has (the admin menu's lists).
 -- Otherwise a list of specs, e.g. { 'banshee_base_spec', 'sultan_base_spec' } (see GetVehicleList()).
@@ -43,11 +45,8 @@ Config.Vehicles = { }
 Config.Weapons = { }
 Config.Ammo = 250
 
--- Characters to choose from (needs a VIMP that has SetPlayerCharacter).
-Config.Characters = {
-    { label = 'Woman', kind = 'female' },
-    { label = 'Man', kind = 'male' },
-}
+-- Set a custom list of {label, kind} entries to override the bundled player catalog.
+Config.Characters = nil
 
 -- The other players on the map (icons that follow them).
 Config.PlayerBlips = true
@@ -106,6 +105,8 @@ Config.Engine = true
 Config.Fuel = true
 -- An empty tank stops the engine (the game itself lets the vehicle drive on). Needs Config.Fuel.
 Config.StopWhenEmpty = true
+-- The part of the tank counted as empty: the game uses the last drops very slowly, and the vehicle drove on.
+Config.EmptyAt = 0.015
 -- The engine's light and the fuel's fill turn amber, then red, at this much left (in percent).
 Config.Low = 40
 Config.Bad = 15

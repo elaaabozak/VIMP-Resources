@@ -15,6 +15,9 @@ local SKIES = {
     { 'Shared', 'shared' }, { 'Rain', 'rain' }, { 'Thunder', 'thunder' },
     { 'Clear', '0x03b6a39b' }, { 'Clouds', '0x5c46ef51' },
 }
+for _, kind in ipairs(Config.WeatherTypes) do
+    SKIES[#SKIES+1] = {kind:gsub('_',' '), kind}
+end
 local lines, shownUntil, typing = {}, 0, false
 
 local function send(cmd, ...) TriggerServerEvent('VIMPAdmin:do', cmd, ...) end
@@ -27,7 +30,7 @@ local function vehicleRows()
     local out = {}
     for _, v in ipairs(GetVehicleList and GetVehicleList() or {}) do
         out[#out + 1] = { label = v.label, run = function()
-            if not SpawnVehicle(v.spec) then say('Vehicle', 'Could not make ' .. v.label) end
+            if not (RequestVehicleSpawn or SpawnVehicle)(v.spec) then say('Vehicle', 'Could not make ' .. v.label) end
         end }
     end
     if #out > 0 then vehicleCache = out end
@@ -39,8 +42,17 @@ local function weaponRows()
     local out = {}
     for _, w in ipairs(GetWeaponList and GetWeaponList() or {}) do
         out[#out + 1] = { label = w.label, run = function()
-            local ok, why = GiveWeapon(w.spec)
-            if not ok then say('Weapon', why or 'refused') end
+            CreateThread(function()
+                for attempt = 1, 15 do
+                    if not IsChangingCharacter or not IsChangingCharacter() then
+                        local ok, why = GiveWeapon(w.spec)
+                        if ok then return end
+                        if attempt == 15 then say('Weapon', why or 'refused') return end
+                    end
+                    Wait(100)
+                end
+                say('Weapon', 'Character not ready.')
+            end)
         end }
     end
     if #out > 0 then weaponCache = out end
@@ -161,6 +173,7 @@ local function drawRow(i, n, r, y)
 end
 
 local function render()
+    if CreatorOpen then return end
     if open then
         local list = rows()
         row = math.max(1, math.min(row, #list))
@@ -240,6 +253,7 @@ local function back()
 end
 
 RegisterNetEvent('VIMPAdmin:opened', function(r, list)
+    if CreatorOpen then return end
     staff, players = tonumber(r) or 0, type(list) == 'table' and list or {}
     if staff <= 0 then
         open = false
@@ -462,3 +476,4 @@ RegisterCommand('vimpconsole', function()
     if started then refreshHistory(historySession) else typing = false showConsole() end
 end)
 RegisterKeyMapping('vimpconsole', 'Staff console', 'keyboard', 'F2')
+if WatchScreenSize then WatchScreenSize(function() if open then render() end end) end

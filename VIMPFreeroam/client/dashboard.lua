@@ -6,6 +6,7 @@ if not Config or not Config.Enabled then return end
 -- the speed above them.
 local T = 736                                -- the screen's height in the units below, as the microphone's
 local GREEN, AMBER, RED = { 70, 200, 110 }, { 255, 184, 84 }, { 255, 84, 84 }
+local EMPTY = Config.EmptyAt or 0.015        -- this part of the tank left: empty
 local shown, made, last, iconKey = {}, {}, nil, {}
 
 local function draw(speed, engine, fuel)
@@ -45,7 +46,7 @@ local function draw(speed, engine, fuel)
         local key = ('%s %s %s %s %s'):format(state, name == 'fuel' and left or '', x, w, h)
         local ids = name == 'engine' and { 'engineb', 'engineo', 'enginep' }
             or part > 0 and { 'fuelb', 'fuelo', 'fuelp', 'fuelf' .. state } or { 'fuelb', 'fuelo', 'fuelp' }
-        if iconKey[name] == key then
+        if iconKey[name] == key and shown[name .. 'b'] then
             for _, id in ipairs(ids) do used[id] = true end
             return
         end
@@ -85,16 +86,37 @@ end
 local function percent(v) return v and math.ceil(math.max(0, math.min(1, v)) * 100 - 0.01) end
 
 CreateThread(function()
-    local away = 0
+    -- Only hold display values. Engine and fuel logic below always use fresh readings.
+    local seen, model, engine, fuel, engineAt, fuelAt, onFootSince
+    local function clear()
+        seen, model, engine, fuel, onFootSince = nil, nil, nil, nil, nil
+        draw()
+    end
     while not GetOwnDrive do Wait(60000) end   -- an engine older than this file
     while true do
         Wait(100)
         local d = GetOwnDrive()
-        away = d and 0 or away + 1
-        if d and not IsPauseMenuOpen() then
+        local now = GetGameTimer()
+        local car = GetOwnVehicleModel and GetOwnVehicleModel()
+        if IsPauseMenuOpen() then
+            clear()
+        elseif d then
+            if car and car ~= 0 and car ~= model then
+                model, engine, fuel = car, nil, nil
+            end
+            seen, onFootSince = now, nil
+            if d.engine then engine, engineAt = percent(d.engine), now
+            elseif engine and now - engineAt >= 2500 then engine = nil end
+            if d.fuel then fuel, fuelAt = d.fuel <= EMPTY and 0 or percent(d.fuel), now
+            elseif fuel and now - fuelAt >= 2500 then fuel = nil end
             local speed = d.speed * (Config.Unit == 'kmh' and 3.6 or 2.236936)
-            draw(math.floor(speed + 0.5), Config.Engine and percent(d.engine) or nil, Config.Fuel and percent(d.fuel) or nil)
-        elseif IsPauseMenuOpen() or away >= 3 then draw() end
+            draw(math.floor(speed + 0.5), Config.Engine and engine or nil, Config.Fuel and fuel or nil)
+        elseif seen then
+            -- A missing drive sample is not a confirmed exit. Do not count
+            -- frames without a vehicle reading toward the on-foot interval.
+            onFootSince = car == 0 and (onFootSince or now) or nil
+            if (onFootSince and now-onFootSince >= 650) or now-seen >= 2500 then clear() end
+        end
     end
 end)
 
@@ -103,11 +125,11 @@ if Config.Fuel and Config.StopWhenEmpty and SetVehicleEngineOn then
     CreateThread(function()
         local stopped
         while true do
-            Wait(500)
+            Wait(stopped and 1000 or 250)   -- each order waits for the game: less often once it is stopped
             local d = GetOwnDrive and GetOwnDrive()
-            if d and d.driver and d.fuel and (d.fuel <= 0.005 or stopped) then
+            if d and d.driver and d.fuel and (d.fuel <= EMPTY or stopped) then
                 local car = GetOwnVehicle()
-                if car ~= 0 and d.fuel <= 0.005 then
+                if car ~= 0 and d.fuel <= EMPTY then
                     SetVehicleEngineOn(car, false, false, true)
                     stopped = car
                 elseif car ~= 0 then

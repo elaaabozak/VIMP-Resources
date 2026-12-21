@@ -54,19 +54,15 @@ local function drawRow(i, y, label, value, n, count, focus)
 end
 
 -- The main rows: { key, label, value, n, count }.
-local indicator = 0
-local signals = { 'Off', 'Left', 'Right', 'Hazards' }
 local function mainRows()
     local p = presets()
     local rows = {
         { 'repair', 'Repair', '' },
         { 'clean', 'Clean', '' },
-        { 'signal', 'Indicators', signals[indicator + 1], indicator + 1, 4 },
         { 'dirt', 'Dirt', tostring(dirt), dirt + 1, 16 },
     }
     if #p > 1 then rows[#rows + 1] = { 'preset', 'Paint and look', p[preset] and p[preset].label or '-', preset, #p } end
     if #Config.Items > 0 then rows[#rows + 1] = { 'parts', 'Parts', ('%d'):format(#Config.Items) } end
-    rows[#rows + 1] = { 'copy', 'Show my look', 'log' }
     return rows
 end
 
@@ -135,9 +131,6 @@ end
 RegisterNetEvent('VIMPVehicle:ok', function(action, a, b)
     local ok = false
     if action == 'repair' then ok = RepairOwnVehicle() if ok then SetOwnVehicleDirt(0) end
-    elseif action == 'signal' and SetOwnVehicleIndicators then
-        ok = SetOwnVehicleIndicators(a)
-        if ok then indicator = a end
     elseif action == 'dirt' then ok = SetOwnVehicleDirt(tonumber(a) or 0)
     elseif action == 'preset' then ok = SetOwnVehiclePreset(tonumber(a) or 0)
     elseif action == 'item' then ok = AddOwnVehicleItem(tonumber(a) or 0, b and true or false)
@@ -149,7 +142,6 @@ end)
 
 local function activate(key, d)
     if key == 'repair' then ask('repair')
-    elseif key == 'signal' then ask('signal', (indicator + (d or 1)) % 4)
     elseif key == 'clean' then dirt = 0 ask('dirt', 0)
     elseif key == 'dirt' then dirt = (dirt + (d or 1)) % 16 ask('dirt', dirt)
     elseif key == 'preset' then
@@ -157,13 +149,6 @@ local function activate(key, d)
         preset = (preset - 1 + (d or 1)) % #p + 1
         ask('preset', hashOf(p[preset].preset))
     elseif key == 'parts' then screen, partRow = 'parts', 1
-    elseif key == 'copy' then
-        local pr, items = GetOwnVehicleLook()
-        if not pr then return notify('Get in a vehicle first.') end
-        local list = {}
-        for _, i in ipairs(items or {}) do list[#list + 1] = ('0x%08X'):format(i) end
-        print(('vehicle look: preset 0x%08X, items { %s }'):format(pr, table.concat(list, ', ')))
-        notify(('Preset 0x%08X, %d parts (written to the log)'):format(pr, #list))
     end
 end
 
@@ -252,3 +237,4 @@ end)
 AddEventHandler('onClientResourceStop', function(res)
     if res == GetCurrentResourceName() and open then SetKeyboardCapture(false) end
 end)
+if WatchScreenSize then WatchScreenSize(function() if open then render() end end) end

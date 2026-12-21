@@ -101,7 +101,9 @@ local function run(src, cmd, args)
         if not args[1] then return reply(src, 'Usage: /car <model>') end
         local x, y, z = coords(src)
         if not x then return reply(src, 'You are not in the game yet.') end
-        local car = CreateVehicle(args[1], x + 4.0, y, z + 0.5, 0.0)
+        local h = (GetPlayerState(src) or {}).heading
+        if not h then return reply(src, 'Wait for your heading and retry.') end
+        local car = CreateVehicle(args[1], x - 5*math.sin(h), y + 5*math.cos(h), z + 0.5, h)
         return reply(src, car ~= 0 and ('Vehicle made: ' .. args[1]) or ('Unknown vehicle: ' .. args[1]))
     end
     if cmd == 'time' then
@@ -119,7 +121,7 @@ local function run(src, cmd, args)
         local text = table.concat(args, ' ')
         if text == '' then return end
         NotifyPlayer(-1, 'Announcement', text)
-        return reply(src, 'Announced.')
+        return
     end
     if cmd == 'kick' or cmd == 'ban' then
         if not target then return reply(src, 'No such player (or more than one): ' .. tostring(args[1])) end

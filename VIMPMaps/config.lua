@@ -31,12 +31,8 @@ Config.Key = 'M'
 -- true: the game's own pause menu and map stay closed (their icons cannot be hidden online).
 Config.DisableGamePauseMenu = true
 
--- The map (not included, see README.md). Best: a tiles\ folder in this resource (tiles.txt and
--- <level>_<x>_<y>.jpg, 512 x 512): sharp at every zoom, and players only download the tiles they look at.
--- Without tiles\tiles.txt, the server sends one picture instead: Config.Image, at most ImageHeight pixels
--- high (up to 1024: sharper, but more to download when they join).
-Config.Image = 'map.jpg'
-Config.ImageHeight = 1024
+-- The map is VI-Engine's own (Content\App\maps\tiles): nothing of it is in this resource. A server turns it off with
+-- engine_map = off in server.cfg.
 
 -- Where the game's positions fall on the picture, in pixels of the picture as it is in the folder:
 --   px = OriginX + x / UnitsPerPixel        py = OriginY - y / UnitsPerPixel      (north up)

@@ -229,3 +229,4 @@ CreateThread(function()
         render()
     end
 end)
+if WatchScreenSize then WatchScreenSize(function() render() end) end
