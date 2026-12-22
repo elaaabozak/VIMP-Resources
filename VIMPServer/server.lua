@@ -77,13 +77,13 @@ if Config.AnnounceEveryMinutes > 0 then
 end
 
 -- The server's name and how many players are on it, for VIMP's pause menu (top right and SESSION tab).
--- What the pause menu shows: name, players, max, the description (sv_projectDesc) and the Discord ids of the
+-- What the pause menu shows: name, players, max, the description (sv_projectDesc) and the VIceLink ids of the
 -- players here (comma separated, the FRIENDS tab marks the friends who are on this server).
 local function serverInfo(target)
     local ids = {}
     for _, p in ipairs(GetPlayers()) do
-        local d = GetPlayerIdentifierByType and GetPlayerIdentifierByType(p, 'discord')
-        if d and d ~= '' then ids[#ids + 1] = (d:gsub('^discord:', '')) end
+        local d = GetPlayerIdentifierByType and GetPlayerIdentifierByType(p, 'vi')
+        if d and d ~= '' then ids[#ids + 1] = d end
     end
     TriggerClientEvent('VIMP:serverInfo', target, GetConvar('sv_hostname', 'VIMP server'), #GetPlayers(), GetConvarInt('sv_maxclients', 0),
         GetConvar('sv_projectDesc', ''), table.concat(ids, ','))
